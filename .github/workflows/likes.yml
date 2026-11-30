@@ -1,0 +1,50 @@
+name: Sync desert likes
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '2-59/5 * * * *'
+permissions:
+  contents: write
+concurrency:
+  group: desert-vote-count
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read Roblox public votes
+        shell: python
+        run: |
+          import datetime
+          import json
+          import pathlib
+          import urllib.request
+
+          universe = 10778417193
+          url = f"https://games.roblox.com/v1/games/votes?universeIds={universe}"
+          with urllib.request.urlopen(url, timeout=20) as response:
+              rows = json.load(response)["data"]
+          if len(rows) != 1 or rows[0]["id"] != universe:
+              raise ValueError("Unexpected experience in vote response")
+          likes = rows[0]["upVotes"]
+          if type(likes) is not int or likes < 0:
+              raise ValueError("Invalid public like count")
+          path = pathlib.Path("likes.json")
+          previous = json.loads(path.read_text())
+          if previous["universeId"] != universe:
+              raise ValueError("Previous count belongs to another experience")
+          data = dict(universeId=universe, upVotes=likes,
+                      highestObservedLikes=max(likes, previous["highestObservedLikes"]),
+                      checkedOn=str(datetime.datetime.now(datetime.timezone.utc).date()))
+          path.write_text(json.dumps(data, indent=2) + "\n")
+      - name: Publish count if it changed
+        shell: bash
+        run: |
+          if git diff --quiet -- likes.json; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add likes.json
+          git commit -m "Refresh public like count"
+          git push origin HEAD:main
